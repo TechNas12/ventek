@@ -7,21 +7,38 @@ interface LeadData {
   id: string;
   timestamp: string;
   name: string;
-  email: string;
-  phone?: string;
+  email?: string;
+  phone: string;
   company?: string;
   needs: string[];
   details?: string;
 }
 
+// The home page form posts FormData (name, phone, email optional, message); older callers may post JSON.
+async function readBody(req: NextRequest): Promise<Record<string, unknown>> {
+  const type = req.headers.get("content-type") || "";
+  if (type.includes("application/json")) return await req.json();
+  const form = await req.formData();
+  return Object.fromEntries(form.entries());
+}
+
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { name, email, phone, company, needs, details } = body;
+    const body = await readBody(req);
+    const name = text(body.name);
+    const phone = text(body.phone);
+    const email = text(body.email);
+    const company = text(body.company);
+    const details = text(body.message) || text(body.details);
+    const needs = body.needs;
 
-    if (!name || !email) {
+    if (!name || !phone || !details) {
       return NextResponse.json(
-        { error: "Name and email are required." },
+        { error: "Name, contact number and message are required." },
         { status: 400 }
       );
     }
@@ -33,11 +50,20 @@ export async function POST(req: NextRequest) {
       id: leadId,
       timestamp,
       name,
-      email,
-      phone: phone || "Not provided",
+      email: email || "Not provided",
+      phone,
       company: company || "Not provided",
-      needs: Array.isArray(needs) ? needs : [],
-      details: details || "No extra details provided",
+      needs: Array.isArray(needs) ? needs.map(String) : [],
+      details,
+    };
+    // the alert email is HTML: escape everything a visitor typed
+    const safe = {
+      name: escapeHtml(lead.name),
+      email: escapeHtml(lead.email || ""),
+      phone: escapeHtml(lead.phone),
+      company: escapeHtml(lead.company || ""),
+      needs: escapeHtml(lead.needs.join(", ")),
+      details: escapeHtml(lead.details || ""),
     };
 
     // =========================================================================
@@ -105,34 +131,34 @@ export async function POST(req: NextRequest) {
             <table style="width: 100%; border-collapse: collapse; margin-bottom: 25px;">
               <tr>
                 <td style="padding: 8px 0; color: #94a3b8; width: 140px; font-weight: 600;">Name:</td>
-                <td style="padding: 8px 0; color: #ffffff; font-weight: 700; font-size: 16px;">${lead.name}</td>
+                <td style="padding: 8px 0; color: #ffffff; font-weight: 700; font-size: 16px;">${safe.name}</td>
               </tr>
               <tr>
                 <td style="padding: 8px 0; color: #94a3b8; font-weight: 600;">Email:</td>
-                <td style="padding: 8px 0; color: #38bdf8;"><a href="mailto:${lead.email}" style="color: #38bdf8;">${lead.email}</a></td>
+                <td style="padding: 8px 0; color: #38bdf8;">${safe.email}</td>
               </tr>
               <tr>
                 <td style="padding: 8px 0; color: #94a3b8; font-weight: 600;">Phone / WhatsApp:</td>
-                <td style="padding: 8px 0; color: #ffffff;">${lead.phone}</td>
+                <td style="padding: 8px 0; color: #ffffff;">${safe.phone}</td>
               </tr>
               <tr>
                 <td style="padding: 8px 0; color: #94a3b8; font-weight: 600;">Company:</td>
-                <td style="padding: 8px 0; color: #ffffff;">${lead.company}</td>
+                <td style="padding: 8px 0; color: #ffffff;">${safe.company}</td>
               </tr>
               <tr>
                 <td style="padding: 8px 0; color: #94a3b8; font-weight: 600;">Selected Needs:</td>
-                <td style="padding: 8px 0; color: #6ee7b7; font-weight: 600;">${lead.needs.join(", ") || "General Inquiry"}</td>
+                <td style="padding: 8px 0; color: #6ee7b7; font-weight: 600;">${safe.needs || "General Inquiry"}</td>
               </tr>
             </table>
 
             <div style="background-color: #1e293b; padding: 15px; border-radius: 8px; border-left: 3px solid #38bdf8; margin-bottom: 25px;">
               <div style="color: #94a3b8; font-size: 12px; font-weight: 700; text-transform: uppercase; margin-bottom: 6px;">Client Bottleneck / Project Scope:</div>
-              <p style="color: #f1f5f9; font-size: 14px; line-height: 1.5; margin: 0;">${lead.details}</p>
+              <p style="color: #f1f5f9; font-size: 14px; line-height: 1.5; margin: 0;">${safe.details}</p>
             </div>
 
             <div style="text-align: center; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 15px;">
               <a href="https://wa.me/${(lead.phone || "").replace(/[^0-9]/g, "")}" style="display: inline-block; background-color: #25D366; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 10px 20px; border-radius: 8px; margin-right: 10px;">Reply on WhatsApp</a>
-              <a href="mailto:${lead.email}" style="display: inline-block; background-color: #0284c7; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 10px 20px; border-radius: 8px;">Reply via Email</a>
+              <a href="mailto:${email ? encodeURIComponent(email) : ""}" style="display: inline-block; background-color: #0284c7; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 10px 20px; border-radius: 8px;">Reply via Email</a>
             </div>
           </div>
         `;
@@ -140,7 +166,7 @@ export async function POST(req: NextRequest) {
         await transporter.sendMail({
           from: `"VenTek AI System" <${emailUser}>`,
           to: targetEmail,
-          subject: `⚡ New VenTek Lead: ${lead.name} (${lead.company})`,
+          subject: `⚡ New VenTek Lead: ${lead.name} (${lead.phone})`,
           html: htmlContent,
         });
       } catch (mailError) {
